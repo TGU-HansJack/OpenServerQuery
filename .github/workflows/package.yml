@@ -1,0 +1,123 @@
+name: Package Mod
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+    paths:
+      - "modinfo.json"
+      - "src/**"
+      - ".github/workflows/package.yml"
+      - "README.md"
+      - "README.en"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version override"
+        required: false
+        type: string
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Vintage Story deps
+        id: meta
+        shell: pwsh
+        run: |
+          $modInfo = Get-Content -LiteralPath modinfo.json -Raw | ConvertFrom-Json
+          $modVersion = [string]$modInfo.version
+          $gameVersion = [string]$modInfo.dependencies.game
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $versionInput = ""
+          if ($null -ne $event.inputs -and $null -ne $event.inputs.version) {
+            $versionInput = [string]$event.inputs.version
+          }
+          $packageVersion = if ([string]::IsNullOrWhiteSpace($versionInput)) { $modVersion } else { $versionInput.Trim() }
+          $packageVersionSafe = $packageVersion -replace '[^0-9A-Za-z.\-]', '_'
+
+          $extractRoot = [System.IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP "vintagestory-$gameVersion"))
+          $archivePath = Join-Path $env:RUNNER_TEMP "vintagestory-$gameVersion.tar.gz"
+          $channels = @("stable", "unstable")
+          $downloaded = $false
+
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+          foreach ($channel in $channels) {
+            $downloadUrl = "https://cdn.vintagestory.at/gamefiles/$channel/vs_server_linux-x64_$gameVersion.tar.gz"
+            try {
+              Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath -ErrorAction Stop
+              Write-Host "Downloaded VS server package from: $downloadUrl"
+              $downloaded = $true
+              break
+            } catch {
+              Write-Host "Download failed from: $downloadUrl"
+            }
+          }
+
+          if (-not $downloaded) {
+            throw "Failed to download VS server package for game version $gameVersion from stable/unstable channels."
+          }
+
+          tar -xzf $archivePath -C $extractRoot
+
+          $apiDll = Get-ChildItem -Path $extractRoot -Recurse -Filter VintagestoryAPI.dll | Select-Object -First 1
+          if (-not $apiDll) {
+            throw "VintagestoryAPI.dll was not found after extracting VS server package."
+          }
+
+          $libDll = Join-Path $apiDll.DirectoryName "VintagestoryLib.dll"
+          if (-not (Test-Path -LiteralPath $libDll)) {
+            throw "VintagestoryLib.dll was not found in $($apiDll.DirectoryName)"
+          }
+
+          "package_version_raw=$packageVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "package_version_safe=$packageVersionSafe" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "mod_version=$modVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "game_version=$gameVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "PACKAGE_VERSION_RAW=$packageVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PACKAGE_VERSION_SAFE=$packageVersionSafe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "MOD_VERSION=$modVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VINTAGE_STORY=$($apiDll.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build
+        shell: pwsh
+        run: dotnet build src/OpenServerQuery.csproj -c Release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = $env:PACKAGE_VERSION_SAFE
+          $releaseDir = Join-Path $env:GITHUB_WORKSPACE 'Release\OpenServerQuery'
+          $modInfoPath = Join-Path $releaseDir 'modinfo.json'
+          $target = Join-Path $env:GITHUB_WORKSPACE ("Release\OpenServerQuery_$version.zip")
+
+          if (-not (Test-Path -LiteralPath $releaseDir)) {
+            throw "Release directory not found: $releaseDir"
+          }
+
+          $releaseModInfo = Get-Content -LiteralPath $modInfoPath -Raw | ConvertFrom-Json
+          $releaseModInfo.version = $env:PACKAGE_VERSION_RAW
+          $releaseModInfo | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $modInfoPath -Encoding utf8
+
+          if (Test-Path -LiteralPath $target) {
+            Remove-Item -LiteralPath $target -Force
+          }
+
+          Compress-Archive -Path (Join-Path $releaseDir '*') -DestinationPath $target
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenServerQuery-${{ steps.meta.outputs.package_version_safe }}
+          path: Release/OpenServerQuery_${{ steps.meta.outputs.package_version_safe }}.zip

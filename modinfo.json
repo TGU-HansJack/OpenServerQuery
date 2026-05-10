@@ -1,0 +1,16 @@
+{
+  "type": "code",
+  "modid": "openserverquery",
+  "name": "OpenServerQuery",
+  "description": "Secure server-side push mod that delivers selected server status to configured HTTPS endpoints with token auth and HMAC signature.",
+  "authors": [
+    "HansJack"
+  ],
+  "version": "1.0.0",
+  "side": "server",
+  "requiredOnClient": false,
+  "requiredOnServer": true,
+  "dependencies": {
+    "game": "1.22.0"
+  }
+}

@@ -1,0 +1,22 @@
+# Build outputs
+bin/
+obj/
+
+# Publish / release artifacts
+Release/
+*.zip
+*.dll
+*.pdb
+*.deps.json
+
+# Visual Studio / IDE
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# OS junk
+Thumbs.db
+Desktop.ini
